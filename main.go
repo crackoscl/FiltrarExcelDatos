@@ -1,39 +1,49 @@
 package main
 
 import (
-    "bufio"
-    "fmt"
-    "io"
-    "os"
-    "path/filepath"
-    "strings"
-    "sync"
-    "time"
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 
-    "github.com/xuri/excelize/v2"
+	"github.com/xuri/excelize/v2"
 )
 
-func copiarArchivo(origen, destino string) error {
-    in, err := os.Open(origen)
-    if err != nil {
-        return err
-    }
-    defer in.Close()
-
-    out, err := os.Create(destino)
-    if err != nil {
-        return err
-    }
-    defer out.Close()
-
-    _, err = io.Copy(out, in)
-    return err
+type Configuracion struct {
+	ArchivoOrigen string              `json:"archivo_origen"`
+	ColumnaBase   int                 `json:"columna_base"`
+	HojaDatos     string              `json:"hoja_datos"`
+	Fecha         string              `json:"fecha"`
+	Plantilla     string              `json:"plantilla"`
+	DictGrupos    map[string][]string `json:"dict_grupos"`
 }
 
-func procesarArchivo(df [][]string, rutaDestino string, wg *sync.WaitGroup) {
+func copiarArchivo(origen, destino string) error {
+	in, err := os.Open(origen)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.Create(destino)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	_, err = io.Copy(out, in)
+	return err
+}
+
+func procesarArchivo(cfg Configuracion, df [][]string, rutaDestino string, wg *sync.WaitGroup) {
 	defer wg.Done()
 
-	if err := copiarArchivo(plantilla, rutaDestino); err != nil {
+	if err := copiarArchivo(cfg.Plantilla, rutaDestino); err != nil {
 		fmt.Printf("❌ Error copiando plantilla %s: %v\n", filepath.Base(rutaDestino), err)
 		return
 	}
@@ -45,22 +55,22 @@ func procesarArchivo(df [][]string, rutaDestino string, wg *sync.WaitGroup) {
 	}
 	defer f.Close()
 
-	sw, err := f.NewStreamWriter(hojaDatos)
+	sw, err := f.NewStreamWriter(cfg.HojaDatos)
 	if err != nil {
 		fmt.Printf("❌ Error creando StreamWriter en %s: %v\n", filepath.Base(rutaDestino), err)
 		return
 	}
 
 	for i, fila := range df {
-		celda, _ := excelize.CoordinatesToCellName(1, i+2) 
-		
-		row := make([]interface{}, len(fila))
-		for j := range fila {
-			row[j] = fila[j]
+		filaInterface := make([]interface{}, len(fila))
+		for j, valor := range fila {
+			filaInterface[j] = valor
 		}
 
-		if err := sw.SetRow(celda, row); err != nil {
-			fmt.Printf("❌ Error seteando fila en flujo %s: %v\n", filepath.Base(rutaDestino), err)
+		celdaInicio, _ := excelize.CoordinatesToCellName(1, i+2)
+
+		if err := sw.SetRow(celdaInicio, filaInterface); err != nil {
+			fmt.Printf("❌ Error escribiendo fila %d en %s: %v\n", i+2, filepath.Base(rutaDestino), err)
 			return
 		}
 	}
@@ -75,92 +85,114 @@ func procesarArchivo(df [][]string, rutaDestino string, wg *sync.WaitGroup) {
 		return
 	}
 
-	fmt.Printf("✅ Archivo generado (Optimizado): %s\n", filepath.Base(rutaDestino))
+	fmt.Printf("✅ Archivo generado (Optimizado en velocidad): %s\n", filepath.Base(rutaDestino))
+}
+
+func cargarConfiguracion(ruta string) (Configuracion, error) {
+	var cfg Configuracion
+	bytes, err := os.ReadFile(ruta)
+	if err != nil {
+		return cfg, err
+	}
+	err = json.Unmarshal(bytes, &cfg)
+	return cfg, err
 }
 
 func main() {
-    inicio := time.Now()
+	inicio := time.Now()
 
-    rutaBase := filepath.Join("excel_filtrados", "grupos", fecha)
-    if err := os.MkdirAll(rutaBase, os.ModePerm); err != nil {
-        fmt.Printf("❌ Error creando directorios: %v\n", err)
-        return
-    }
+	fmt.Println("⚙️ Cargando configuración desde config.json...")
+	cfg, err := cargarConfiguracion("config.json")
+	if err != nil {
+		fmt.Printf("❌ Error al cargar config.json: %v\n", err)
+		fmt.Println("Presiona Enter para salir...")
+		bufio.NewReader(os.Stdin).ReadBytes('\n')
+		return
+	}
 
-    fmt.Println("🚀 Cargando datos de forma eficiente...")
+	rutaBase := filepath.Join("excel_filtrados", "grupos", cfg.Fecha)
+	if err := os.MkdirAll(rutaBase, os.ModePerm); err != nil {
+		fmt.Printf("❌ Error creando directorios: %v\n", err)
+		return
+	}
 
-    fOrigen, err := excelize.OpenFile(archivoOrigen)
-    if err != nil {
-        fmt.Printf("❌ Error abriendo archivo origen: %v\n", err)
-        return
-    }
-    defer fOrigen.Close()
+	fmt.Println("🚀 Cargando datos de forma eficiente...")
 
-    rows, err := fOrigen.Rows(hojaDatos)
-    if err != nil {
-        fmt.Printf("❌ Error obteniendo iterador de filas: %v\n", err)
-        return
-    }
-    defer rows.Close()
+	fOrigen, err := excelize.OpenFile(cfg.ArchivoOrigen)
+	if err != nil {
+		fmt.Printf("❌ Error abriendo archivo origen: %v\n", err)
+		return
+	}
+	defer fOrigen.Close()
 
-    mapaGrupos := make(map[string]string)
-    for nombre, valores := range dictGrupos {
-        for _, v := range valores {
-            mapaGrupos[v] = nombre
-        }
-    }
+	rows, err := fOrigen.Rows(cfg.HojaDatos)
+	if err != nil {
+		fmt.Printf("❌ Error obteniendo iterador de filas: %v\n", err)
+		return
+	}
+	defer rows.Close()
 
-    grupos := make(map[string][][]string)
-    var otros [][]string
+	mapaGrupos := make(map[string]string)
+	for nombre, valores := range cfg.DictGrupos {
+		for _, v := range valores {
+			mapaGrupos[v] = nombre
+		}
+	}
 
-    esEncabezado := true
+	grupos := make(map[string][][]string)
+	var otros [][]string
 
-    for rows.Next() {
-        fila, err := rows.Columns()
-        if err != nil {
-            continue
-        }
-        
-        if esEncabezado {
-            esEncabezado = false
-            continue 
+	esEncabezado := true
 
-        if len(fila) <= columnaBase {
-            continue
-        }
+	for rows.Next() {
+		fila, err := rows.Columns()
+		if err != nil {
+			continue
+		}
 
-        valor := strings.TrimSpace(fila[columnaBase])
-        if valor == "" {
-            continue
-        }
+		if esEncabezado {
+			esEncabezado = false
+			continue
+		}
 
-        filaCopia := make([]string, len(fila))
-        copy(filaCopia, fila)
+		filaCopia := make([]string, len(fila))
+		copy(filaCopia, fila)
 
-        if nombreGrupo, ok := mapaGrupos[valor]; ok {
-            grupos[nombreGrupo] = append(grupos[nombreGrupo], filaCopia)
-        } else {
-            otros = append(otros, filaCopia)
-        }
-    }
+		if len(fila) <= cfg.ColumnaBase {
+			otros = append(otros, filaCopia)
+			continue
+		}
 
-    var wg sync.WaitGroup
+		valor := strings.TrimSpace(fila[cfg.ColumnaBase])
+		if valor == "" {
+			otros = append(otros, filaCopia)
+			continue
+		}
 
-    for nombre, df := range grupos {
-        ruta := filepath.Join(rutaBase, fmt.Sprintf("%s %s.xlsx", nombre, fecha))
-        wg.Add(1)
-        go procesarArchivo(df, ruta, &wg)
-    }
+		if nombreGrupo, ok := mapaGrupos[valor]; ok {
+			grupos[nombreGrupo] = append(grupos[nombreGrupo], filaCopia)
+		} else {
+			otros = append(otros, filaCopia)
+		}
+	}
 
-    if len(otros) > 0 {
-        ruta := filepath.Join(rutaBase, fmt.Sprintf("OTROS %s.xlsx", fecha))
-        wg.Add(1)
-        go procesarArchivo(otros, ruta, &wg)
-    }
+	var wg sync.WaitGroup
 
-    wg.Wait()
+	for nombre, df := range grupos {
+		ruta := filepath.Join(rutaBase, fmt.Sprintf("%s %s.xlsx", nombre, cfg.Fecha))
+		wg.Add(1)
+		go procesarArchivo(cfg, df, ruta, &wg)
+	}
 
-    fmt.Printf("\n✨ Proceso terminado en %.2f segundos.\n", time.Since(inicio).Seconds())
-    fmt.Println("Presiona Enter para salir...")
-    bufio.NewReader(os.Stdin).ReadBytes('\n')
+	if len(otros) > 0 {
+		ruta := filepath.Join(rutaBase, fmt.Sprintf("OTROS %s.xlsx", cfg.Fecha))
+		wg.Add(1)
+		go procesarArchivo(cfg, otros, ruta, &wg)
+	}
+
+	wg.Wait()
+
+	fmt.Printf("\n✨ Proceso terminado en %.2f segundos.\n", time.Since(inicio).Seconds())
+	fmt.Println("Presiona Enter para salir...")
+	bufio.NewReader(os.Stdin).ReadBytes('\n')
 }
